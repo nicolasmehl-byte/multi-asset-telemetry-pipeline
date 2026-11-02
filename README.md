@@ -52,6 +52,44 @@ El flujo principal del proyecto consta de tres capas:
    copy pass.env.example pass.env
    ```
 
+## Acceso de mantenimiento y recuperación
+
+El panel de mantenimiento solicita usuario y contraseña. El primer administrador
+se crea la primera vez que se inicia el dashboard, usando `ADMIN_INITIAL_USERNAME`
+y `ADMIN_INITIAL_PASSWORD` configurados en `pass.env`. La contraseña debe tener
+al menos 12 caracteres. Después del primer inicio se pueden borrar esos dos
+valores del entorno: la cuenta queda guardada en `auth_users.json`, un archivo
+local excluido de Git.
+
+El administrador puede crear usuarios con rol `administrador` u `operador`.
+Los operadores pueden registrar resets de service; solo los administradores
+pueden cambiar los parámetros e intervalos. Las contraseñas se guardan como
+hash PBKDF2, no en texto plano.
+
+Para recuperar la contraseña del administrador, completar en `pass.env` o en
+las variables seguras del servidor:
+
+```text
+SMTP_HOST=servidor-smtp-del-proveedor
+SMTP_PORT=587
+SMTP_USER=cuenta-que-envia
+SMTP_PASSWORD=credencial-smtp
+MAIL_FROM=cuenta-que-envia
+ADMIN_EMAIL=correo-que-recibira-el-codigo
+```
+
+El puerto 587 usa STARTTLS; el 465 usa SSL/TLS. `MAIL_FROM` es opcional y, si
+se omite, se usa `SMTP_USER`. `SMTP_PASSWORD` debe ser una credencial autorizada
+para SMTP (por ejemplo, una contraseña de aplicación cuando el proveedor lo
+requiera), no se debe publicar ni agregar a Git. El código enviado vence a los
+10 minutos y permite hasta cinco intentos en esa sesión. La recuperación por
+correo está reservada a cuentas administradoras; un administrador puede
+gestionar los accesos del resto de los usuarios desde la sidebar.
+
+En Streamlit Cloud, cargar estas variables en Settings → Secrets, no dentro de
+un archivo versionado. Para el correo, consultar la documentación del proveedor
+sobre servidor, puerto, cifrado y credenciales SMTP.
+
 # Proyecto IIoT de monitoreo industrial
 
 ## Brief para continuar el desarrollo con Gemini

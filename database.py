@@ -176,7 +176,7 @@ def get_latest_data():
 def get_historical_data(machine, start_date, end_date):
     conn = init_connection()
     query = """
-        SELECT timestamp, pressure_bar, pressure_sink_bar, temperature_c,
+        SELECT timestamp, pressure_bar, pressure_sink_bar, temperature_c, run_hours,
             operating_state, warnings
     FROM historical_telemetry
     WHERE UPPER(TRIM(machine_name)) = UPPER(TRIM(%s))
@@ -195,6 +195,7 @@ def get_historical_data(machine, start_date, end_date):
             df["timestamp"] = df["timestamp"].dt.tz_localize(DATA_TIMEZONE)
         df["pressure_bar"] = pd.to_numeric(df["pressure_bar"], errors="coerce")
         df["temperature_c"] = pd.to_numeric(df["temperature_c"], errors="coerce")
+        df["run_hours"] = pd.to_numeric(df["run_hours"], errors="coerce")
         if "pressure_sink_bar" in df.columns:
             df["pressure_sink_bar"] = pd.to_numeric(
                 df["pressure_sink_bar"], errors="coerce"

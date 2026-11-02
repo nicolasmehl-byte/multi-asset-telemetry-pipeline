@@ -2,7 +2,7 @@ import socket
 
 # Configuración de tu conversor
 GATEWAY_IP = "192.168.0.196"
-PORT = 8899
+PORT = 502
 
 
 def sniffer_rs485():
@@ -36,7 +36,7 @@ def sniffer_rs485():
                 "\nSilencio total. El Chiller no transmitió nada en estos 15 segundos."
             )
 
-    except socket.timeout:
+    except TimeoutError:
         print(
             "\n⏰ Timeout: No se escuchó nada en la red. El puerto está completamente mudo a esta velocidad."
         )

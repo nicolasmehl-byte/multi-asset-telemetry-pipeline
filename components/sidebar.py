@@ -1,229 +1,302 @@
+import smtplib
+import time
+
 import streamlit as st
 
+import auth_manager as auth
 import maintenance_manager as mm
 
-RECOVERY_MASTER_PIN = "0084"
+
+def _submit_login():
+    username = st.session_state.get("sb_login_username", "")
+    password = st.session_state.get("sb_login_password", "")
+    user = auth.authenticate(username, password)
+    st.session_state.pop("sb_login_password", None)
+    if user:
+        st.session_state["sb_authenticated_username"] = user["username"]
+        st.session_state.pop("sb_login_error", None)
+    else:
+        st.session_state["sb_login_error"] = True
 
 
-def is_valid_service_pin(pin_value):
-    pin_str = str(pin_value or "").strip()
-    return len(pin_str) == 4 and pin_str.isdigit()
+def _submit_recovery():
+    expected_hash = st.session_state.get("sb_recovery_code_hash")
+    active_username = st.session_state.get("sb_recovery_username_active")
+    expires_at = st.session_state.get("sb_recovery_expires_at", 0)
+    attempts = st.session_state.get("sb_recovery_attempts", 0)
+    code = st.session_state.get("sb_recovery_code", "")
+    new_password = st.session_state.get("sb_recovery_new_password", "")
+
+    if not expected_hash or not active_username or time.time() > expires_at:
+        st.session_state.pop("sb_recovery_code_hash", None)
+        st.session_state["sb_recovery_result"] = (
+            "warning",
+            "El código no existe o venció. Solicitá uno nuevo.",
+        )
+    elif attempts >= 5:
+        st.session_state.pop("sb_recovery_code_hash", None)
+        st.session_state["sb_recovery_result"] = (
+            "warning",
+            "Se alcanzó el límite de intentos. Solicitá un código nuevo.",
+        )
+    elif not auth.verify_recovery_code(code, expected_hash):
+        st.session_state["sb_recovery_attempts"] = attempts + 1
+        st.session_state["sb_recovery_result"] = ("warning", "Código incorrecto.")
+    else:
+        try:
+            auth.set_user_password(active_username, new_password, admin_only=True)
+        except ValueError as exc:
+            st.session_state["sb_recovery_result"] = ("warning", str(exc))
+        except OSError as exc:
+            st.session_state["sb_recovery_result"] = (
+                "error",
+                f"No se pudo guardar la contraseña: {exc}",
+            )
+        else:
+            st.session_state.pop("sb_recovery_code_hash", None)
+            st.session_state.pop("sb_recovery_username_active", None)
+            st.session_state["sb_recovery_result"] = (
+                "success",
+                "Contraseña actualizada. Ya podés iniciar sesión.",
+            )
+    st.session_state.pop("sb_recovery_code", None)
+    st.session_state.pop("sb_recovery_new_password", None)
 
 
-def verify_service_pin_value(pin_value):
-    if hasattr(mm, "verify_service_pin"):
-        return bool(mm.verify_service_pin(pin_value))
+def _submit_create_user():
+    current_user = auth.get_active_user(
+        st.session_state.get("sb_authenticated_username")
+    )
+    if not current_user or current_user["role"] != "administrador":
+        st.session_state["sb_user_admin_result"] = (
+            "error",
+            "Se requiere una cuenta administradora para crear usuarios.",
+        )
+    else:
+        username = st.session_state.get("sb_create_username", "")
+        password = st.session_state.get("sb_create_password", "")
+        role = st.session_state.get("sb_create_role", "")
+        try:
+            auth.create_user(username, password, role)
+        except (ValueError, OSError) as exc:
+            st.session_state["sb_user_admin_result"] = ("error", str(exc))
+        else:
+            st.session_state["sb_user_admin_result"] = (
+                "success",
+                f"Usuario '{username.strip().lower()}' creado.",
+            )
+    st.session_state.pop("sb_create_password", None)
 
-    pin_str = str(pin_value or "").strip()
-    if not is_valid_service_pin(pin_str):
-        return False
 
-    cfg = mm.load_maintenance_config() if hasattr(mm, "load_maintenance_config") else {}
-    expected = str(cfg.get("security", {}).get("service_pin", "1234")).strip()
-    return pin_str == expected
+def _render_recovery():
+    with st.expander("🔐 Recuperar contraseña", expanded=False):
+        username = st.text_input("Usuario administrador", key="sb_recovery_username")
+        if st.button(
+            "Enviar código al correo del administrador",
+            key="sb_recovery_send_code",
+            use_container_width=True,
+        ):
+            now = time.time()
+            last_request = st.session_state.get("sb_recovery_last_request", 0)
+            if now - last_request < 60:
+                st.warning("Esperá un minuto antes de solicitar otro código.")
+            else:
+                st.session_state["sb_recovery_last_request"] = now
+                st.session_state.pop("sb_recovery_code_hash", None)
+                try:
+                    code = auth.send_admin_recovery_code(username)
+                except (OSError, ValueError, smtplib.SMTPException) as exc:
+                    st.error(f"No se pudo enviar el correo. Revisá la configuración SMTP: {exc}")
+                else:
+                    if code:
+                        st.session_state["sb_recovery_username_active"] = username.strip().lower()
+                        st.session_state["sb_recovery_code_hash"] = auth.hash_recovery_code(code)
+                        st.session_state["sb_recovery_expires_at"] = now + 600
+                        st.session_state["sb_recovery_attempts"] = 0
+                    st.info(
+                        "Si el usuario corresponde a un administrador, se enviará "
+                        "un código al correo configurado. Revisá también el correo no deseado."
+                    )
+
+        with st.form("sb_recovery_reset_form"):
+            st.text_input(
+                "Código recibido por correo", max_chars=6, key="sb_recovery_code"
+            )
+            st.text_input(
+                "Nueva contraseña",
+                type="password",
+                key="sb_recovery_new_password",
+                help="Usá al menos 12 caracteres.",
+            )
+            st.form_submit_button(
+                "Restablecer contraseña",
+                use_container_width=True,
+                on_click=_submit_recovery,
+            )
+        result = st.session_state.pop("sb_recovery_result", None)
+        if result:
+            getattr(st, result[0])(result[1])
 
 
-def update_service_pin_value(new_pin):
-    if hasattr(mm, "update_service_pin"):
-        return mm.update_service_pin(new_pin)
+def _render_login():
+    st.markdown(
+        """
+        <div class="admin-config-box">
+            <div class="admin-config-header">Acceso a mantenimiento</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    with st.form("sb_login_form"):
+        st.text_input("Usuario", key="sb_login_username")
+        st.text_input("Contraseña", type="password", key="sb_login_password")
+        st.form_submit_button(
+            "Ingresar", use_container_width=True, on_click=_submit_login
+        )
+    if st.session_state.pop("sb_login_error", False):
+        st.error("Usuario o contraseña incorrectos.")
+    _render_recovery()
 
-    pin_str = str(new_pin or "").strip()
-    if len(pin_str) != 4 or not pin_str.isdigit():
-        return False
 
-    if hasattr(mm, "load_maintenance_config") and hasattr(
-        mm, "save_maintenance_config"
-    ):
-        config = mm.load_maintenance_config()
-        config.setdefault("security", {})
-        config["security"]["service_pin"] = pin_str
-        return mm.save_maintenance_config(config)
-    return False
+def _render_user_admin():
+    with st.expander("👥 Administración de usuarios", expanded=False):
+        with st.form("sb_create_user_form"):
+            username = st.text_input("Nuevo usuario", key="sb_create_username")
+            password = st.text_input(
+                "Contraseña inicial",
+                type="password",
+                key="sb_create_password",
+                help="Mínimo 12 caracteres.",
+            )
+            role = st.selectbox(
+                "Rol", options=["operador", "administrador"], key="sb_create_role"
+            )
+            st.form_submit_button(
+                "Crear usuario",
+                use_container_width=True,
+                on_click=_submit_create_user,
+            )
+        result = st.session_state.pop("sb_user_admin_result", None)
+        if result:
+            getattr(st, result[0])(result[1])
+
+        users = auth.list_users()
+        if users:
+            st.markdown("**Usuarios registrados**")
+            for user in users:
+                st.caption(
+                    f"{user['username']} · {user['role']} · "
+                    f"{'activo' if user['active'] else 'inactivo'}"
+                )
+
+
+def _render_machine_service(machine_key, title, prefix, default_last, default_interval, admin):
+    with st.expander(title, expanded=False):
+        config = mm.get_machine_service_config(machine_key)
+        last_hours = float(config.get("last_service_hours", default_last))
+        interval = float(config.get("service_interval_hours", default_interval))
+
+        if admin:
+            new_last = st.number_input(
+                "Último service (hs):",
+                min_value=0.0,
+                max_value=200000.0,
+                value=last_hours,
+                step=50.0,
+                key=f"{prefix}_last",
+            )
+            new_interval = st.number_input(
+                "Intervalo entre services (hs):",
+                min_value=100.0,
+                max_value=50000.0,
+                value=interval,
+                step=100.0,
+                key=f"{prefix}_interval",
+            )
+            if st.button("💾 Guardar configuración", key=f"{prefix}_save"):
+                if not auth.is_admin(st.session_state.get("sb_authenticated_username")):
+                    st.error("Se requiere una cuenta administradora.")
+                elif not mm.update_machine_service_config(
+                    machine_key,
+                    last_service_hours=new_last,
+                    service_interval_hours=new_interval,
+                ):
+                    st.error("No se pudo guardar la configuración.")
+                else:
+                    st.success("Configuración guardada.")
+                    st.rerun()
+        else:
+            st.caption(
+                f"Último service: {last_hours:,.2f} hs · "
+                f"Intervalo: {interval:,.2f} hs"
+            )
+
+        current_hours = st.number_input(
+            "Horas actuales al realizar el service:",
+            min_value=0.0,
+            max_value=200000.0,
+            value=last_hours,
+            step=10.0,
+            key=f"{prefix}_reset_hours",
+        )
+        if st.button("🔄 Registrar reset de service", key=f"{prefix}_reset"):
+            current_user = auth.get_active_user(
+                st.session_state.get("sb_authenticated_username")
+            )
+            if not current_user:
+                st.error("La sesión venció. Ingresá nuevamente.")
+                st.session_state.pop("sb_authenticated_username", None)
+                st.rerun()
+            elif not mm.reset_service_to_current_hours(
+                machine_key=machine_key,
+                current_hours=current_hours,
+                notes=f"Service registrado por {current_user['username']}",
+            ):
+                st.error("No se pudo registrar el reset de service.")
+            else:
+                st.success("Service registrado correctamente.")
+                st.rerun()
 
 
 def render_sidebar():
     with st.sidebar:
         st.markdown("### 🛠️ Mantenimiento Preventivo")
+        try:
+            auth.initialize_bootstrap_admin()
+        except (ValueError, OSError) as exc:
+            st.error(f"No se pudo inicializar el administrador: {exc}")
 
-        st.markdown(
-            """
-            <div class="admin-config-box">
-                <div class="admin-config-header">Acceso Admin</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        username = st.session_state.get("sb_authenticated_username")
+        current_user = auth.get_active_user(username) if username else None
+        if username and not current_user:
+            st.session_state.pop("sb_authenticated_username", None)
+
+        if not current_user:
+            _render_login()
+            return
+
+        is_admin = current_user["role"] == "administrador"
+        st.success(f"Sesión: {current_user['username']} ({current_user['role']})")
+        if st.button("Cerrar sesión", key="sb_logout", use_container_width=True):
+            st.session_state.pop("sb_authenticated_username", None)
+            st.rerun()
+
+        if is_admin:
+            _render_user_admin()
+
+        _render_machine_service(
+            "SULLAIR_COMPRESSOR",
+            "⚙️ Service Sullair",
+            "sb_sullair",
+            48002.0,
+            3500.0,
+            is_admin,
         )
-        admin_pin = st.text_input(
-            "PIN administrador",
-            type="password",
-            max_chars=4,
-            key="sb_admin_pin",
-            help="PIN requerido para guardar o resetear el service.",
+        _render_machine_service(
+            "AERCOM_22P",
+            "⚙️ Service Aercom",
+            "sb_aercom",
+            10631.0,
+            3000.0,
+            is_admin,
         )
-
-        with st.expander("🔐 Recuperar contraseña", expanded=False):
-            recovery_pin = st.text_input(
-                "Clave de recuperación",
-                type="password",
-                max_chars=4,
-                key="sb_recovery_pin",
-                placeholder="1234",
-                help="Solo esta clave maestra permite cambiar el PIN admin del equipo.",
-            )
-            new_admin_pin = st.text_input(
-                "Nuevo PIN admin",
-                type="password",
-                max_chars=4,
-                key="sb_recovery_new_admin_pin",
-                placeholder="1234",
-                help="Se usa solo si se ingresa la clave maestra correcta.",
-            )
-            if st.button(
-                "Cambiar PIN admin",
-                key="sb_btn_recovery_change_pin",
-                use_container_width=True,
-            ):
-                if recovery_pin != RECOVERY_MASTER_PIN:
-                    st.warning("❌ Clave de recuperación incorrecta.")
-                elif not is_valid_service_pin(new_admin_pin):
-                    st.warning("❌ El nuevo PIN admin debe tener 4 dígitos numéricos.")
-                else:
-                    update_service_pin_value(new_admin_pin)
-                    st.success("✅ PIN admin actualizado correctamente.")
-                    st.rerun()
-
-        stored_admin_pin = (
-            mm.get_service_pin() if hasattr(mm, "get_service_pin") else "1234"
-        )
-        initial_setup = str(stored_admin_pin or "").strip() in ("", "1234")
-
-        # --- SECCIÓN SULLAIR ---
-        with st.expander("⚙️ Configuración Service Sullair", expanded=False):
-            cfg_sullair = mm.get_machine_service_config("SULLAIR_COMPRESSOR")
-            sb_last = st.number_input(
-                "Último service (hs):",
-                min_value=0.0,
-                max_value=200000.0,
-                value=float(cfg_sullair.get("last_service_hours", 48002.0)),
-                step=50.0,
-                key="sb_last_service_sullair",
-            )
-            sb_interval = st.number_input(
-                "Intervalo entre services (hs):",
-                min_value=100.0,
-                max_value=50000.0,
-                value=float(cfg_sullair.get("service_interval_hours", 3500.0)),
-                step=100.0,
-                key="sb_interval_sullair",
-            )
-
-            c_sb1, c_sb2 = st.columns([1, 1])
-            with c_sb1:
-                if st.button(
-                    "💾 Guardar", key="sb_btn_save_sullair", use_container_width=True
-                ):
-                    if initial_setup:
-                        if not is_valid_service_pin(admin_pin):
-                            st.warning(
-                                "❌ El PIN admin debe tener 4 dígitos numéricos."
-                            )
-                        else:
-                            update_service_pin_value(admin_pin)
-                            mm.update_machine_service_config(
-                                machine_key="SULLAIR_COMPRESSOR",
-                                last_service_hours=sb_last,
-                                service_interval_hours=sb_interval,
-                            )
-                            st.success(
-                                "✅ PIN inicial configurado y configuración guardada."
-                            )
-                            st.rerun()
-                    elif not admin_pin or not verify_service_pin_value(admin_pin):
-                        st.warning(
-                            "❌ PIN admin incorrecto. Debe ingresar 4 dígitos válidos."
-                        )
-                    else:
-                        mm.update_machine_service_config(
-                            machine_key="SULLAIR_COMPRESSOR",
-                            last_service_hours=sb_last,
-                            service_interval_hours=sb_interval,
-                        )
-                        st.success("✅ Configuración guardada.")
-                        st.rerun()
-            with c_sb2:
-                if st.button(
-                    "🔄 Reset Service",
-                    key="sb_btn_reset_sullair",
-                    use_container_width=True,
-                    help="Resetea tomando las horas ingresadas en 'Último service'",
-                ):
-                    if initial_setup:
-                        if not is_valid_service_pin(admin_pin):
-                            st.warning(
-                                "❌ El PIN admin debe tener 4 dígitos numéricos."
-                            )
-                        else:
-                            update_service_pin_value(admin_pin)
-                            mm.reset_service_to_current_hours(
-                                machine_key="SULLAIR_COMPRESSOR",
-                                current_hours=sb_last,
-                            )
-                            st.success(
-                                "✅ PIN inicial configurado y service reseteado."
-                            )
-                            st.rerun()
-                    elif not admin_pin or not verify_service_pin_value(admin_pin):
-                        st.warning(
-                            "❌ PIN admin incorrecto. No se puede resetear el service."
-                        )
-                    else:
-                        mm.reset_service_to_current_hours(
-                            machine_key="SULLAIR_COMPRESSOR",
-                            current_hours=sb_last,
-                        )
-                        st.success("✅ Service reseteado.")
-                        st.rerun()
-
-        # --- SECCIÓN AERCOM ---
-        with st.expander("⚙️ Configuración Service Aercom", expanded=False):
-            cfg_aercom = mm.get_machine_service_config("AERCOM_22P")
-            aercom_last = st.number_input(
-                "Último service Aercom (hs):",
-                min_value=0.0,
-                max_value=200000.0,
-                value=float(cfg_aercom.get("last_service_hours", 10631.0)),
-                step=50.0,
-                key="sb_last_service_aercom",
-            )
-            aercom_interval = st.number_input(
-                "Intervalo service Aercom (hs):",
-                min_value=100.0,
-                max_value=50000.0,
-                value=float(cfg_aercom.get("service_interval_hours", 3000.0)),
-                step=100.0,
-                key="sb_interval_service_aercom",
-            )
-            aercom_col_save, aercom_col_reset = st.columns([1, 1])
-            with aercom_col_save:
-                if st.button("💾 Guardar Aercom", key="sb_save_service_aercom"):
-                    if not admin_pin or not verify_service_pin_value(admin_pin):
-                        st.warning("❌ PIN admin incorrecto.")
-                    else:
-                        mm.update_machine_service_config(
-                            machine_key="AERCOM_22P",
-                            last_service_hours=aercom_last,
-                            service_interval_hours=aercom_interval,
-                        )
-                        st.success("✅ Configuración Aercom guardada.")
-                        st.rerun()
-            with aercom_col_reset:
-                if st.button("🔄 Reset Aercom", key="sb_reset_service_aercom"):
-                    if not admin_pin or not verify_service_pin_value(admin_pin):
-                        st.warning("❌ PIN admin incorrecto.")
-                    else:
-                        mm.reset_service_to_current_hours(
-                            machine_key="AERCOM_22P",
-                            current_hours=aercom_last,
-                        )
-                        st.success("✅ Service Aercom reseteado.")
-                        st.rerun()

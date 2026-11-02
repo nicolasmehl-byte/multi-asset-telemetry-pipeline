@@ -1,7 +1,4 @@
 {
-    "security": {
-        "service_pin": "0213"
-    },
     "SULLAIR_COMPRESSOR": {
         "last_service_hours": 48002.0,
         "service_interval_hours": 3500.0,

@@ -1,189 +1,245 @@
-"""
-diagnostico_trane_ch535.py
----------------------------
-Diagnóstico Modbus TCP para el Tracer CH535 (Chiller Trane) conectado vía
-conversor RS485 -> WiFi/TCP al puerto J25 (BMS2).
-
-IMPORTANTE: el baud rate y la paridad NO se configuran acá. Se configuran
-en el propio conversor (su página de configuración serie). Este script solo
-habla Modbus TCP contra la IP del conversor; si la config serie del conversor
-no coincide con la del J25 del Tracer CH535, vas a ver timeouts o basura.
-
-Flujo de uso:
-    1. Configurá en el conversor una combinación baud/paridad candidata
-       (ver lista en el script principal).
-    2. Corré este script.
-    3. Si no aparece ningún ID/registro válido, cambiá la combinación en el
-       conversor y volvé a correr.
-
-Aplica el mismo patrón que ya usamos en el Sullair/Aercom:
-    - una sola conexión TCP persistente por combinación probada
-    - flush de buffer antes de cada consulta
-    - delay >= 250ms entre consultas (turnaround RS485 semidúplex)
-    - escaneo de Slave ID si no se sabe la dirección
-"""
+"""Diagnostico de Modbus TCP para el gateway del chiller Trane."""
 
 import socket
+import sys
 import time
+from pathlib import Path
 
-from config import IP_CHILLER_TRANE
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-# ------------------------------------------------------------------
-# CONFIGURACIÓN - AJUSTAR SEGÚN TU CONVERSOR
-# ------------------------------------------------------------------
+from config import IP_CHILLER_TRANE, MODBUS_SLAVE_ID
+
 GATEWAY_IP = IP_CHILLER_TRANE
-PORT = 502  # puerto Modbus TCP estándar (ajustar si el conversor usa otro, ej. 8899)
+PORT = 502
+# Empeza por el Unit ID configurado en config.py. Amplia, por ejemplo, a
+# range(1, 248) solo si no hay respuesta y el barrido largo es aceptable.
+SLAVE_ID_RANGE = range(MODBUS_SLAVE_ID, MODBUS_SLAVE_ID + 1)
+FUNCTION_CODES = (3, 4)
+START_REG = 0
+END_REG = 255
+INTER_QUERY_DELAY = 0.1
+TIMEOUT = 0.5
+CONFIG_SERIE_ACTUAL = "9600-8-N-1"
+PROGRESS_EVERY = 32
 
-SLAVE_ID_RANGE = range(
-    1, 248
-)  # probamos primero IDs bajos (1-20); ampliar a 247 si hace falta
-START_REG = 0  # dirección de registro inicial a barrer
-END_REG = 50  # dirección de registro final a barrer
-INTER_QUERY_DELAY = 0.25  # segundos entre consultas (turnaround RS485 半duplex)
-TIMEOUT = 1.0
-
-# Combinación baud/paridad que tenés configurada AHORA MISMO en el conversor
-# (solo para que quede en el log qué se probó; no afecta la conexión TCP)
-CONFIG_SERIE_ACTUAL = "19200-8-N-1"
-
-
-def calc_crc(data: bytes) -> bytes:
-    crc = 0xFFFF
-    for pos in data:
-        crc ^= pos
-        for _ in range(8):
-            if crc & 1:
-                crc >>= 1
-                crc ^= 0xA001
-            else:
-                crc >>= 1
-    return crc.to_bytes(2, byteorder="little")
+FUNCTION_NAMES = {3: "FC03 Holding Registers", 4: "FC04 Input Registers"}
+EXCEPTION_NAMES = {
+    1: "funcion no soportada",
+    2: "direccion de registro no valida",
+    3: "valor de datos no valido",
+    4: "fallo del dispositivo",
+    5: "confirmacion",
+    6: "dispositivo ocupado",
+}
 
 
-def flush_buffer(sock):
-    sock.settimeout(0.1)
-    try:
-        sock.recv(1024)
-    except TimeoutError:
-        pass
-    sock.settimeout(TIMEOUT)
+def _recv_exact(sock: socket.socket, length: int) -> bytes:
+    """Recibe exactamente length bytes o informa si la conexion se corta."""
+    data = bytearray()
+    while len(data) < length:
+        chunk = sock.recv(length - len(data))
+        if not chunk:
+            raise ConnectionError(
+                f"conexion cerrada tras recibir {len(data)} de {length} bytes"
+            )
+        data.extend(chunk)
+    return bytes(data)
 
 
-def leer_holding_tcp(sock, slave_id, addr, count=1, transaction_id=1):
-    """Lectura FC03 usando encabezado Modbus TCP (MBAP), no RTU sobre TCP."""
-    pdu = bytes([slave_id, 0x03]) + addr.to_bytes(2, "big") + count.to_bytes(2, "big")
-    mbap = (
-        transaction_id.to_bytes(2, "big") + b"\x00\x00" + (len(pdu)).to_bytes(2, "big")
-    )
-    # OJO: el Unit ID va DENTRO del pdu para MBAP; lo separamos correctamente:
-    # MBAP = TransID(2) + ProtoID(2)=0000 + Length(2) + UnitID(1)
-    # PDU  = FC(1) + datos
-    mbap = (
+def leer_registros_tcp(
+    sock: socket.socket,
+    slave_id: int,
+    function_code: int,
+    address: int,
+    count: int = 1,
+    transaction_id: int = 1,
+) -> tuple[list[int] | None, str]:
+    """Consulta FC03/FC04, recibe la trama MBAP completa y valida la respuesta."""
+    if function_code not in FUNCTION_NAMES:
+        raise ValueError(f"Funcion Modbus no soportada: {function_code}")
+    if not 1 <= slave_id <= 247:
+        raise ValueError(f"Slave ID fuera de rango: {slave_id}")
+    if not 0 <= address <= 0xFFFF or not 1 <= count <= 125:
+        raise ValueError("Direccion o cantidad de registros fuera de rango")
+
+    pdu = bytes([function_code]) + address.to_bytes(2, "big") + count.to_bytes(2, "big")
+    length = 1 + len(pdu)
+    request = (
         transaction_id.to_bytes(2, "big")
         + b"\x00\x00"
-        + (len(pdu) - 1 + 1).to_bytes(2, "big")  # length = UnitID+FC+datos
+        + length.to_bytes(2, "big")
+        + bytes([slave_id])
+        + pdu
     )
-    frame = mbap + pdu
-    flush_buffer(sock)
-    sock.sendall(frame)
-    time.sleep(INTER_QUERY_DELAY)
+
     try:
-        resp = sock.recv(256)
-    except TimeoutError:
+        sock.sendall(request)
+        header = _recv_exact(sock, 6)
+        response_transaction_id = int.from_bytes(header[0:2], "big")
+        protocol_id = int.from_bytes(header[2:4], "big")
+        response_length = int.from_bytes(header[4:6], "big")
+
+        if response_transaction_id != transaction_id:
+            return None, f"ID de transaccion inesperado ({response_transaction_id})"
+        if protocol_id != 0:
+            return None, f"Protocol ID invalido ({protocol_id})"
+        if not 3 <= response_length <= 254:
+            return None, f"longitud MBAP invalida ({response_length})"
+
+        body = _recv_exact(sock, response_length)
+    except (socket.timeout, TimeoutError):
         return None, "timeout"
+    except (ConnectionError, OSError) as exc:
+        return None, f"error de recepcion: {exc}"
 
-    if not resp or len(resp) < 9:
-        return None, "sin respuesta / trama corta"
+    response_slave_id = body[0]
+    response_function = body[1]
+    if response_slave_id != slave_id:
+        return None, f"Slave ID inesperado ({response_slave_id})"
+    if response_function == (function_code | 0x80):
+        if len(body) != 3:
+            return None, "trama de excepcion Modbus con longitud invalida"
+        error_code = body[2]
+        detail = EXCEPTION_NAMES.get(error_code, "codigo desconocido")
+        return None, f"excepcion_modbus({error_code}: {detail})"
+    if response_function != function_code:
+        return None, f"funcion inesperada (FC{response_function:02X})"
 
-    func_code = resp[7]
-    if func_code == 0x03:
-        n_bytes = resp[8]
-        payload = resp[9 : 9 + n_bytes]
-        valores = [
-            int.from_bytes(payload[i : i + 2], "big") for i in range(0, len(payload), 2)
-        ]
-        return valores, "OK"
-    elif func_code == 0x83:
-        codigo_err = resp[8] if len(resp) > 8 else None
-        return None, f"excepcion_modbus({codigo_err})"
-    else:
-        return None, f"respuesta_rara(fc={func_code})"
+    byte_count = body[2]
+    expected_byte_count = count * 2
+    if byte_count != expected_byte_count or len(body) != 3 + byte_count:
+        return None, (
+            f"cantidad de bytes invalida ({byte_count}; esperada "
+            f"{expected_byte_count})"
+        )
+
+    payload = body[3:]
+    values = [
+        int.from_bytes(payload[index : index + 2], "big")
+        for index in range(0, len(payload), 2)
+    ]
+    return values, "OK"
 
 
-def escanear_slave_ids():
-    print(f"Config serie asumida en el conversor: {CONFIG_SERIE_ACTUAL}")
-    print(
-        f"Escaneando Slave IDs {SLAVE_ID_RANGE.start}-{SLAVE_ID_RANGE.stop - 1} "
-        f"contra {GATEWAY_IP}:{PORT}, registro {START_REG}...\n"
-    )
-
-    encontrados = []
-    for slave_id in SLAVE_ID_RANGE:
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(TIMEOUT)
-            s.connect((GATEWAY_IP, PORT))
-        except Exception as e:
-            print(f"❌ No se pudo conectar al conversor: {e}")
-            return []
-
-        try:
-            valores, estado = leer_holding_tcp(s, slave_id, START_REG, count=2)
-        finally:
-            s.close()
-
-        if estado == "OK":
-            print(f"🎉 ID {slave_id:3d}: RESPUESTA VÁLIDA -> {valores}")
-            encontrados.append((slave_id, valores))
-        elif estado.startswith("excepcion_modbus"):
-            print(
-                f"⚠️  ID {slave_id:3d}: {estado} (el ID existe, pero el registro/función no)"
+def consultar_gateway(slave_id, function_code, address, transaction_id):
+    try:
+        with socket.create_connection((GATEWAY_IP, PORT), timeout=TIMEOUT) as sock:
+            sock.settimeout(TIMEOUT)
+            return leer_registros_tcp(
+                sock,
+                slave_id,
+                function_code,
+                address,
+                count=1,
+                transaction_id=transaction_id,
             )
-            encontrados.append((slave_id, estado))
-        else:
-            print(f"   ID {slave_id:3d}: {estado}")
-
-        time.sleep(0.05)
-
-    return encontrados
-
-
-def barrer_registros(slave_id):
-    print(
-        f"\nBarriendo registros {START_REG}-{END_REG} en Slave ID {slave_id} (FC03)...\n"
-    )
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(TIMEOUT)
-    s.connect((GATEWAY_IP, PORT))
-
-    encontrados = 0
-    for reg in range(START_REG, END_REG + 1):
-        valores, estado = leer_holding_tcp(s, slave_id, reg, count=1)
-        if estado == "OK":
-            print(f"✅ Registro {reg:3d} (0x{reg:04X}): Valor = {valores[0]}")
-            encontrados += 1
+    except (socket.timeout, TimeoutError):
+        return None, "timeout al conectar"
+    except OSError as exc:
+        return None, f"error de conexion: {exc}"
+    finally:
         time.sleep(INTER_QUERY_DELAY)
 
-    s.close()
-    if encontrados == 0:
-        print("❌ Ningún registro respondió en este rango con este Slave ID.")
+
+def escanear_registros():
+    print(f"Gateway: {GATEWAY_IP}:{PORT} | Serie configurada: {CONFIG_SERIE_ACTUAL}")
+    print(
+        f"Escaneando IDs {SLAVE_ID_RANGE.start}-{SLAVE_ID_RANGE.stop - 1}, "
+        f"FC03/FC04, registros {START_REG}-{END_REG}.\n"
+        "Se abre una conexion TCP por consulta para evitar que respuestas "
+        "tardias contaminen la siguiente lectura.\n"
+    )
+
+    resultados = []
+    transaction_id = 1
+    total_addresses = END_REG - START_REG + 1
+    for slave_id in SLAVE_ID_RANGE:
+        for function_code in FUNCTION_CODES:
+            valid_count = 0
+            exception_count = 0
+            first_exception = None
+            print(
+                f"\nID {slave_id} | {FUNCTION_NAMES[function_code]} "
+                f"| registros {START_REG}-{END_REG}"
+            )
+            for address in range(START_REG, END_REG + 1):
+                values, status = consultar_gateway(
+                    slave_id,
+                    function_code,
+                    address,
+                    transaction_id,
+                )
+                transaction_id = (transaction_id + 1) & 0xFFFF
+
+                if status == "OK":
+                    print(
+                        f"  RESPUESTA: registro {address:5d} "
+                        f"(0x{address:04X}) = {values[0]}"
+                    )
+                    valid_count += 1
+                elif status.startswith("excepcion_modbus"):
+                    exception_count += 1
+                    if first_exception is None:
+                        first_exception = (address, status)
+                        print(
+                            f"  El equipo respondio Modbus en registro {address}: "
+                            f"{status}"
+                        )
+                elif not status.startswith("timeout"):
+                    print(f"  Registro {address}: {status}")
+
+                scanned = address - START_REG + 1
+                if scanned % PROGRESS_EVERY == 0 and scanned < total_addresses:
+                    print(
+                        f"  Progreso: {scanned}/{total_addresses} | "
+                        f"lecturas validas: {valid_count} | "
+                        f"excepciones Modbus: {exception_count}"
+                    )
+
+            print(
+                f"  Resultado ID {slave_id} FC{function_code:02d}: "
+                f"{valid_count} lecturas validas, "
+                f"{exception_count} excepciones Modbus."
+            )
+            if valid_count or first_exception:
+                resultados.append(
+                    (
+                        slave_id,
+                        function_code,
+                        valid_count,
+                        exception_count,
+                        first_exception,
+                    )
+                )
+    return resultados
 
 
 if __name__ == "__main__":
-    resultados = escanear_slave_ids()
-
-    print("\n" + "=" * 60)
-    if resultados:
-        print(f"📝 IDs que respondieron algo ({len(resultados)}):")
-        for slave_id, detalle in resultados:
-            print(f"   ID {slave_id}: {detalle}")
-
-        # Si encontramos al menos un ID con respuesta OK, barremos registros
-        id_ok = next((sid for sid, det in resultados if isinstance(det, list)), None)
-        if id_ok is not None:
-            barrer_registros(id_ok)
+    resultados = escanear_registros()
+    print("\n" + "=" * 65)
+    if not resultados:
+        print(
+            "No hubo respuestas Modbus validas ni excepciones en el rango probado. "
+            "Amplia SLAVE_ID_RANGE o END_REG solo despues de confirmar "
+            "la direccion y el mapa probable."
+        )
     else:
-        print("❌ Ningún ID respondió nada en este rango.")
-        print("   -> Probá cambiar la combinación baud/paridad en el conversor")
-        print("      y correr el script de nuevo.")
-    print("=" * 60)
+        print("Combinaciones con alguna respuesta del equipo:")
+        for (
+            slave_id,
+            function_code,
+            valid_count,
+            exception_count,
+            first_exception,
+        ) in resultados:
+            print(
+                f"ID {slave_id} | {FUNCTION_NAMES[function_code]}: "
+                f"{valid_count} lecturas validas, "
+                f"{exception_count} excepciones Modbus"
+            )
+            if first_exception:
+                address, status = first_exception
+                print(f"  Primera excepcion: registro {address}: {status}")
+    print("=" * 65)

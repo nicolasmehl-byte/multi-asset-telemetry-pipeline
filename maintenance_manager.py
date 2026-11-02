@@ -14,9 +14,6 @@ CONFIG_FILE_PATH = os.path.join(BASE_DIR, "maintenance_config.json")
 
 # Configuración por defecto para cada equipo
 DEFAULT_MAINTENANCE_CONFIG = {
-    "security": {
-        "service_pin": "1234",
-    },
     "SULLAIR_COMPRESSOR": {
         "last_service_hours": 48002.0,
         "service_interval_hours": 3500.0,
@@ -38,31 +35,6 @@ DEFAULT_MAINTENANCE_CONFIG = {
 }
 
 
-def get_service_pin() -> str:
-    """Obtiene el PIN de 4 dígitos de seguridad para autorizar reseteos."""
-    config = load_maintenance_config()
-    return str(config.get("security", {}).get("service_pin", "1234")).strip()
-
-
-def verify_service_pin(input_pin: str) -> bool:
-    """Verifica si el PIN ingresado coincide con el PIN configurado."""
-    if not input_pin:
-        return False
-    return str(input_pin).strip() == get_service_pin()
-
-
-def update_service_pin(new_pin: str) -> bool:
-    """Actualiza el PIN de seguridad (debe ser de 4 dígitos)."""
-    pin_str = str(new_pin).strip()
-    if not (len(pin_str) == 4 and pin_str.isdigit()):
-        return False
-    config = load_maintenance_config()
-    if "security" not in config:
-        config["security"] = {}
-    config["security"]["service_pin"] = pin_str
-    return save_maintenance_config(config)
-
-
 def load_maintenance_config() -> dict:
     """
     Carga la configuración de mantenimiento desde el archivo JSON local.
@@ -76,8 +48,15 @@ def load_maintenance_config() -> dict:
         with open(CONFIG_FILE_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
 
-        # Garantizar que todas las máquinas por defecto existan en el dict
         updated = False
+        security_config = data.get("security")
+        if isinstance(security_config, dict) and "service_pin" in security_config:
+            del security_config["service_pin"]
+            if not security_config:
+                del data["security"]
+            updated = True
+
+        # Garantizar que todas las máquinas por defecto existan en el dict
         for machine_key, defaults in DEFAULT_MAINTENANCE_CONFIG.items():
             if machine_key not in data:
                 data[machine_key] = defaults
