@@ -2,7 +2,7 @@ name: Keep Private Streamlit & Supabase Alive
 
 on:
   schedule:
-    - cron: '0 */12 * * *'
+    - cron: '0 */8 * * *'
   workflow_dispatch:
 
 jobs:
@@ -12,12 +12,12 @@ jobs:
       - name: Instalar Playwright
         run: pip install playwright && playwright install chromium
 
-      - name: Abrir app privada y establecer WebSocket
+      - name: Abrir app privada y verificar sesión
         env:
           COOKIE_STR: ${{ secrets.STREAMLIT_COOKIE }}
         run: |
           python -c "
-          import os
+          import os, sys
           from playwright.sync_api import sync_playwright
 
           name, value = os.environ['COOKIE_STR'].split('=', 1)
@@ -27,11 +27,23 @@ jobs:
               context.add_cookies([{
                   'name': name.strip(),
                   'value': value.strip(),
-                  'domain': 'monitoreobeniplast.streamlit.app',
+                  'domain': '.streamlit.app',
                   'path': '/'
               }])
               page = context.new_page()
               page.goto('https://monitoreobeniplast.streamlit.app', wait_until='networkidle')
+              page.wait_for_timeout(5000)
+
+              if 'auth' in page.url or 'login' in page.url:
+                  sys.exit('ERROR: La cookie no autentico (redirigido al login)')
+
+              wake_btn = page.get_by_text('Yes, get this app back up!')
+              if wake_btn.is_visible():
+                  print('App dormida detectada. Haciendo clic para despertar...')
+                  wake_btn.click()
+                  page.wait_for_timeout(15000)
+
               page.wait_for_timeout(10000)
+              print('Sesion activa verificada en:', page.url)
               browser.close()
           "
