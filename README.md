@@ -145,7 +145,9 @@ En Windows, si `python` no está disponible en un terminal pero existe el launch
 
 El dashboard intenta obtener `DATABASE_URL` desde `st.secrets` y, si no existe, desde `pass.env`/variables de entorno. En Streamlit Cloud se recomienda configurar `DATABASE_URL` en Settings → Secrets.
 
-También se admite `TIMEOUT_DESCONEXION`, expresado en segundos. El valor utilizado por defecto en el código es `200` segundos.
+También se admite `TIMEOUT_DESCONEXION`, expresado en segundos. El valor
+predeterminado es `200` segundos y se aplica un mínimo de tres ciclos de lectura
+más 20 segundos de margen para evitar falsos estados de desconexión.
 
 Nunca incluir valores reales de `DATABASE_URL`, usuarios, contraseñas o tokens en documentación, commits o mensajes.
 

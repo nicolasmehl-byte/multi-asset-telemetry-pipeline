@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
+import config
 import database as db
 import maintenance_manager as mm
 from components.gauges import draw_pressure_gauge, draw_temperature_gauge
@@ -242,7 +243,6 @@ tab1, tab2 = st.tabs(["🟢 Monitoreo en Vivo", "📈 Historial de Tendencias"])
 # --- TAB 1: MONITOREO EN VIVO ---
 with tab1:
     df_latest = db.get_latest_data()
-    TIMEOUT_DESCONEXION = int(os.getenv("TIMEOUT_DESCONEXION", "200"))
     has_unacknowledged_critical_alarm = False
 
     if not df_latest.empty:
@@ -309,7 +309,7 @@ with tab1:
                     except (TypeError, json.JSONDecodeError):
                         warnings = [str(row["warnings"])]
 
-                if segundos_sin_datos > TIMEOUT_DESCONEXION:
+                if segundos_sin_datos > config.TIMEOUT_DESCONEXION:
                     status = "SIN CONEXIÓN"
                     status_class = "status-offline"
                 elif str(row["machine_key"]) == "SULLAIR_COMPRESSOR" and pd.notna(

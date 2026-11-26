@@ -33,7 +33,10 @@ IP_CHILLER_TRANE = "192.168.0.196"  # IP  de Chiller trane
 POLLING_INTERVAL = 60
 
 # Tiempo máximo en segundos sin recibir telemetría antes de declarar un equipo "SIN CONEXIÓN":
-TIMEOUT_DESCONEXION = 200
+TIMEOUT_DESCONEXION = max(
+    int(os.getenv("TIMEOUT_DESCONEXION", "200")),
+    3 * POLLING_INTERVAL + 20,
+)
 
 # Zona horaria oficial de la planta:
 DATA_TIMEZONE = os.getenv("DATA_TIMEZONE", "America/Argentina/Buenos_Aires")
