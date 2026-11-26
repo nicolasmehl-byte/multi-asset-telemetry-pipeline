@@ -15,11 +15,48 @@ from components.gauges import draw_pressure_gauge, draw_temperature_gauge
 from components.sidebar import render_sidebar
 from components.styles import inject_scada_styles
 
-# 1. Configuración de página e inyección CSS
+# 1. Configuración de página e inyección CSS, responsive celulares
 st.set_page_config(
     page_title="Beniplast | Monitoreo Industrial", page_icon="B", layout="wide"
 )
 inject_scada_styles()
+
+st.markdown(
+    """
+    <style>
+        @media (max-width: 768px) {
+            .block-container {
+                padding-top: 1.2rem !important;
+                padding-left: 0.75rem !important;
+                padding-right: 0.75rem !important;
+                padding-bottom: 2rem !important;
+            }
+            .beniplast-header-box {
+                border-left: 3px solid #2F81F7 !important;
+                padding-left: 12px !important;
+                margin-top: 6px !important;
+            }
+            .beniplast-header-box h1 {
+                font-size: 1.35rem !important;
+                line-height: 1.25 !important;
+                margin-bottom: 4px !important;
+            }
+            .beniplast-header-sub {
+                font-size: 0.92rem !important;
+                line-height: 1.3 !important;
+            }
+            [data-testid="stVerticalBlockBorderWrapper"] {
+                padding: 0.75rem !important;
+            }
+            button[data-baseweb="tab"] {
+                font-size: 0.9rem !important;
+                padding: 0.45rem 0.7rem !important;
+            }
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 # 2. Configuración general
 DATA_TIMEZONE = db.DATA_TIMEZONE
@@ -176,22 +213,23 @@ render_sidebar()
 # 4. Encabezado principal
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 logo_path = os.path.join(BASE_DIR, "assets", "logo_grupo_beniplast.png")
+
 header_logo, header_text = st.columns([1, 5], vertical_alignment="center")
 with header_logo:
     if os.path.exists(logo_path):
-        st.image(logo_path, width=220)
+        st.image(logo_path, width=180)
 with header_text:
     st.markdown(
         """
-        <div style="border-left: 3px solid #2F81F7; padding-left: 18px;">
-            <h1 style="margin: 3px 0 2px; font-size: 2rem; line-height: 0.5;">
+        <div class="beniplast-header-box" style="border-left: 3px solid #2F81F7; padding-left: 18px;">
+            <h1 style="margin: 0 0 4px 0; font-size: 2rem; line-height: 1.2;">
                 Sistema de Monitoreo Industrial
             </h1>
-            <div style="color: #94A3B8; font-size: 1.20rem;">
+            <div class="beniplast-header-sub" style="color: #94A3B8; font-size: 1.15rem;">
                 Supervisión operativa y análisis de variables críticas
             </div>
-            <div style="color: #94A3B8; font-size: 1.20rem;">
-                Departamento de Mantenimiento 
+            <div class="beniplast-header-sub" style="color: #94A3B8; font-size: 1.15rem;">
+                Departamento de Mantenimiento
             </div>
         </div>
         """,
@@ -414,13 +452,23 @@ with tab1:
 
                 col_press, col_temp, col_hours = st.columns(3, gap="small")
                 delta_pressure = separator_filter_dp
+                gauge_config = {
+                    "responsive": True,
+                    "displayModeBar": False,
+                    "scrollZoom": False,
+                    "staticPlot": True,
+                }
 
                 with col_press:
                     if is_online:
+                        fig_p = draw_pressure_gauge(
+                            press if press is not None else 0.0
+                        )
+                        fig_p.update_layout(dragmode=False)
                         st.plotly_chart(
-                            draw_pressure_gauge(press if press is not None else 0.0),
-                            width="stretch",
-                            config={"responsive": True, "displayModeBar": False},
+                            fig_p,
+                            use_container_width=True,
+                            config=gauge_config,
                             key=f"live_p_{row['machine_key']}",
                         )
                     else:
@@ -430,10 +478,14 @@ with tab1:
 
                 with col_temp:
                     if is_online:
+                        fig_t = draw_temperature_gauge(
+                            temp if temp is not None else 0.0
+                        )
+                        fig_t.update_layout(dragmode=False)
                         st.plotly_chart(
-                            draw_temperature_gauge(temp if temp is not None else 0.0),
-                            width="stretch",
-                            config={"responsive": True, "displayModeBar": False},
+                            fig_t,
+                            use_container_width=True,
+                            config=gauge_config,
                             key=f"live_t_{row['machine_key']}",
                         )
                     else:
