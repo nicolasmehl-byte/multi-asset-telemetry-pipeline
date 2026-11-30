@@ -18,7 +18,6 @@ PORT_SULLAIR = 502  # Puerto TCP configurado en el conversor Sullair
 SLAVE_ID_SULLAIR = config.MODBUS_SLAVE_ID
 
 ADDR_SHUTDOWN = 0
-ADDR_MODE = 5
 ADDR_STATE = 6
 ADDR_TEMP_T1 = 7
 ADDR_PRES_P1 = 10
@@ -138,7 +137,6 @@ PORT_SULLAIR = 502  # Puerto web confirmado
 SLAVE_ID_SULLAIR = config.MODBUS_SLAVE_ID
 
 ADDR_SHUTDOWN = 0
-ADDR_MODE = 5
 ADDR_STATE = 6
 ADDR_TEMP_T1 = 7
 ADDR_PRES_P1 = 10
@@ -247,8 +245,6 @@ def ciclo_sullair():
     try:
         sdc_code = _leer_interno(ADDR_SHUTDOWN)
         time.sleep(0.08)
-        modo_raw = _leer_interno(ADDR_MODE)
-        time.sleep(0.08)
         estado_raw = _leer_interno(ADDR_STATE)
         time.sleep(0.08)
         temp_raw = _leer_interno(ADDR_TEMP_T1)
@@ -267,7 +263,17 @@ def ciclo_sullair():
     finally:
         s.close()
 
-    lecturas_criticas = (temp_raw, p_sumidero_raw, p_linea_raw, run_hi, run_lo)
+    lecturas_criticas = (
+        sdc_code,
+        estado_raw,
+        temp_raw,
+        p_sumidero_raw,
+        p_linea_raw,
+        run_hi,
+        run_lo,
+        warna_raw,
+        warnb_raw,
+    )
     if any(valor is None for valor in lecturas_criticas):
         print("⚠️ [SULLAIR] Muestra descartada por lectura incompleta.", flush=True)
         return

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import psycopg2
 import streamlit as st
 from dotenv import load_dotenv
 
@@ -251,8 +252,9 @@ def _traer_lote_pendiente(cursor_local, batch_size):
     cursor_local.execute(
         """SELECT id, timestamp, machine_name, pressure_bar, pressure_sink_bar,
               separator_filter_dp, temperature_c, run_hours, operating_state, shutdown_code,
-              warnings, current_amps
+              warnings
            FROM telemetria_backup
+           ORDER BY id
            LIMIT ?""",
         (batch_size,),
     )
@@ -262,29 +264,26 @@ def _traer_lote_pendiente(cursor_local, batch_size):
 def sincronizar_datos_pendientes():
     """Busca si hay datos acumulados en SQLite y los sube a Supabase en lotes."""
     conn_local = sqlite3.connect(DB_LOCAL_NAME)
-    cursor_local = conn_local.cursor()
-
-    filas_pendientes = _traer_lote_pendiente(cursor_local, SYNC_BATCH_SIZE)
-
-    if not filas_pendientes:
-        conn_local.close()
-        return
-
-    logger.info(
-        "🔄 [SINCRONIZACIÓN] Subiendo lote de %s lecturas pendientes de la notebook...",
-        len(filas_pendientes),
-    )
-
     conn_cloud = None
     try:
+        cursor_local = conn_local.cursor()
+        filas_pendientes = _traer_lote_pendiente(cursor_local, SYNC_BATCH_SIZE)
+        if not filas_pendientes:
+            return
+
+        logger.info(
+            "🔄 [SINCRONIZACIÓN] Subiendo lote de %s lecturas pendientes de la notebook...",
+            len(filas_pendientes),
+        )
+
         conn_cloud = get_cloud_connection()
         cursor_cloud = conn_cloud.cursor()
 
         query_cloud = """
             INSERT INTO historical_telemetry (timestamp, machine_name, pressure_bar,
                 pressure_sink_bar, separator_filter_dp, temperature_c, run_hours, operating_state,
-                shutdown_code, warnings, current_amps)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                shutdown_code, warnings)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
 
         for fila in filas_pendientes:
@@ -300,7 +299,6 @@ def sincronizar_datos_pendientes():
                 operating_state,
                 shutdown_code,
                 warnings,
-                current,
             ) = fila
             try:
                 cursor_cloud.execute(
@@ -316,33 +314,43 @@ def sincronizar_datos_pendientes():
                         operating_state,
                         shutdown_code,
                         warnings,
-                        current,
                     ),
                 )
                 conn_cloud.commit()
-                cursor_local.execute(
-                    "DELETE FROM telemetria_backup WHERE id = ?", (id_local,)
-                )
-                conn_local.commit()
-                logger.info(
-                    "✅ Sincronizado registro local ID %s de %s", id_local, machine_name
-                )
-            except Exception as e:
+            except psycopg2.Error as exc:
+                conn_cloud.rollback()
                 logger.error(
-                    "⚠️ Registro ID %s desechado por estar corrupto (%s). Continuando...",
+                    "⚠️ Falló la sincronización del registro local ID %s de %s; "
+                    "se conserva en SQLite y se detiene el lote: %s",
                     id_local,
-                    e,
+                    machine_name,
+                    exc,
                 )
-                if conn_cloud:
-                    conn_cloud.rollback()
+                break
 
+            try:
                 cursor_local.execute(
                     "DELETE FROM telemetria_backup WHERE id = ?", (id_local,)
                 )
                 conn_local.commit()
-        cursor_cloud.close()
-    except Exception as e:
-        logger.warning("⚠️ La nube sigue inaccesible para sincronizar: %s", e)
+            except sqlite3.Error as exc:
+                conn_local.rollback()
+                logger.error(
+                    "⚠️ Se confirmó en la nube el registro ID %s, pero no se pudo "
+                    "borrar de SQLite; podría reintentarse y duplicarse: %s",
+                    id_local,
+                    exc,
+                )
+                break
+
+            logger.info(
+                "✅ Sincronizado registro local ID %s de %s", id_local, machine_name
+            )
+    except (psycopg2.Error, ValueError) as exc:
+        logger.warning(
+            "⚠️ No se pudo sincronizar el lote; los registros pendientes se conservan: %s",
+            exc,
+        )
     finally:
         if conn_cloud:
             conn_cloud.close()

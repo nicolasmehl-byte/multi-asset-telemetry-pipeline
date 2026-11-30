@@ -241,7 +241,8 @@ st.markdown("---")
 tab1, tab2 = st.tabs(["🟢 Monitoreo en Vivo", "📈 Historial de Tendencias"])
 
 # --- TAB 1: MONITOREO EN VIVO ---
-with tab1:
+@st.fragment(run_every=10)
+def render_live_monitoring():
     df_latest = db.get_latest_data()
     has_unacknowledged_critical_alarm = False
 
@@ -558,6 +559,10 @@ with tab1:
         trigger_alarm_sound()
     else:
         stop_alarm_sound()
+
+
+with tab1:
+    render_live_monitoring()
 
 # --- TAB 2: HISTORIAL DE TENDENCIAS (VERSION MEJORADA) ---
 with tab2:

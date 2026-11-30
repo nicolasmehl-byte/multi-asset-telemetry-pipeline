@@ -28,9 +28,9 @@ IP_CHILLER_TRANE = "192.168.0.196"  # IP  de Chiller trane
 # ------------------------------------------------------------------------------
 # 2. TIEMPOS Y FRECUENCIA DE MUESTREO (Pipeline de Adquisición)
 # ------------------------------------------------------------------------------
-# Intervalo de lectura en segundos para leer_telemetria.py:
-# 60 = 1 muestra por minuto (recomendado para monitoreo continuo sin saturar BD)
-POLLING_INTERVAL = 60
+# Pausa entre ciclos de lectura del colector; el ciclo real también incluye
+# la duración de las consultas Modbus y el guardado en la base.
+POLLING_INTERVAL = 15
 
 # Tiempo máximo en segundos sin recibir telemetría antes de declarar un equipo "SIN CONEXIÓN":
 TIMEOUT_DESCONEXION = max(

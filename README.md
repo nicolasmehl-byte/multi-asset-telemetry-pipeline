@@ -145,6 +145,13 @@ En Windows, si `python` no está disponible en un terminal pero existe el launch
 
 El dashboard intenta obtener `DATABASE_URL` desde `st.secrets` y, si no existe, desde `pass.env`/variables de entorno. En Streamlit Cloud se recomienda configurar `DATABASE_URL` en Settings → Secrets.
 
+El colector que inicia `iniciar_programa.bat` es `main.py`. Su frecuencia se
+configura con `POLLING_INTERVAL` en `config.py`; el intervalo se espera después
+de cada ciclo de lectura y guardado, por lo que el tiempo real entre muestras
+puede ser mayor. El valor actual es 15 segundos para detectar cambios y alarmas
+con mayor rapidez; esto genera aproximadamente cuatro veces más escrituras que
+un intervalo de 60 segundos.
+
 También se admite `TIMEOUT_DESCONEXION`, expresado en segundos. El valor
 predeterminado es `300` segundos y se aplica un mínimo de cinco ciclos de lectura
 o 300 segundos, lo que sea mayor, para evitar falsos estados de desconexión.
@@ -197,13 +204,15 @@ Si se cambia un umbral, modificar `PREVENTIVE_ALERTS`, no `MACHINE_DISPLAY_LABEL
 
 - Muestra cada activo dentro de una tarjeta.
 - Indica estado `ENCENDIDO`, `APAGADO` o `SIN CONEXIÓN`.
-- Actualiza el fragmento cada 10 segundos.
+- Actualiza el fragmento de monitoreo en vivo cada 10 segundos.
 - Presenta gauges de `Presión Línea` y `Temperatura`, horas de marcha y Delta P del filtro separador.
 - Los gauges tienen altura fija de 300 px, valor central de 34 px, título de 34 px y escala de 19 px.
 - La presión y la temperatura se convierten a `float` antes de compararlas o restarlas.
 - Las alertas de presión y temperatura aparecen debajo de su gauge correspondiente.
 - Las advertencias de mantenimiento aparecen en un cartel `ALARMA MANTENIMIENTO`; al pasar el cursor se muestran mediante tooltip.
 - Las fallas de parada y pérdida de comunicación se muestran en sus banners correspondientes.
+- El colector descarta la muestra Sullair si no pudo leer el estado, el código de parada o los registros de advertencias 78 y 79; no se interpreta una lectura fallida como “sin alarmas”.
+- La sincronización del respaldo SQLite conserva las filas hasta confirmar su inserción en PostgreSQL y las procesa en orden de ID.
 
 ### Historial de Tendencias
 
