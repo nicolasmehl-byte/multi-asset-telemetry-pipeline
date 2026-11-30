@@ -546,7 +546,7 @@ with tab1:
                     (
                         "<p style='color:#94A3B8; font-size:11px; margin:0; text-align:right;'>"
                         f"Última telemetría: {row['timestamp']} · "
-                        f"hace {int(segundos_sin_datos)} s "
+                        f"hace {segundos_sin_datos:.1f} s "
                         f"(límite: {config.TIMEOUT_DESCONEXION} s)</p>"
                     ),
                     unsafe_allow_html=True,

@@ -34,9 +34,9 @@ POLLING_INTERVAL = 60
 
 # Tiempo máximo en segundos sin recibir telemetría antes de declarar un equipo "SIN CONEXIÓN":
 TIMEOUT_DESCONEXION = max(
-    int(os.getenv("TIMEOUT_DESCONEXION", "200")),
-    200,
-    3 * POLLING_INTERVAL + 20,
+    int(os.getenv("TIMEOUT_DESCONEXION", "300")),
+    300,
+    5 * POLLING_INTERVAL,
 )
 
 # Zona horaria oficial de la planta:
